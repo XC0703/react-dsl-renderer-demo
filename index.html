@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>React DSL Native 渲染模拟</title>
+		<style>
+			* {
+				margin: 0;
+				padding: 0;
+				box-sizing: border-box;
+			}
+			body {
+				font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+				background: #f5f5f5;
+				padding: 20px;
+			}
+			.container {
+				max-width: 800px;
+				margin: 0 auto;
+				background: white;
+				border-radius: 8px;
+				box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+				overflow: hidden;
+			}
+			.header {
+				background: #1890ff;
+				color: white;
+				padding: 20px;
+				text-align: center;
+			}
+			#native-view {
+				padding: 20px;
+				min-height: 300px;
+			}
+			.view-text {
+				font-size: 16px;
+				margin: 10px 0;
+				color: #333;
+			}
+			.view-button {
+				background: #1890ff;
+				color: white;
+				border: none;
+				padding: 10px 20px;
+				border-radius: 4px;
+				cursor: pointer;
+				font-size: 14px;
+				margin: 10px 5px;
+			}
+			.view-button:hover {
+				background: #40a9ff;
+			}
+			.view-container {
+				border: 1px solid #d9d9d9;
+				padding: 15px;
+				margin: 10px 0;
+				border-radius: 4px;
+			}
+			.debug-panel {
+				background: #f0f0f0;
+				padding: 15px;
+				margin-top: 20px;
+				border-radius: 4px;
+				font-family: monospace;
+				font-size: 12px;
+				max-height: 200px;
+				overflow-y: auto;
+			}
+			.debug-title {
+				font-weight: bold;
+				margin-bottom: 10px;
+				color: #666;
+			}
+		</style>
+	</head>
+	<body>
+		<div class="container">
+			<div class="header">
+				<h1>React DSL Native 渲染模拟</h1>
+				<p>视图层 (模拟 Native 应用)</p>
+			</div>
+			<div id="native-view"></div>
+			<div class="debug-panel">
+				<div class="debug-title">调试信息：</div>
+				<div id="debug-log"></div>
+			</div>
+		</div>
+
+		<script src="bridge.js"></script>
+		<script>
+			// Native 端渲染引擎
+			class NativeRenderer {
+				constructor() {
+					this.container = document.getElementById('native-view');
+					this.debugLog = document.getElementById('debug-log');
+					this.elementMap = new Map();
+					this.log('Native 渲染引擎初始化完成');
+				}
+
+				log(message) {
+					const time = new Date().toLocaleTimeString();
+					this.debugLog.innerHTML += `<div>[${time}] ${message}</div>`;
+					this.debugLog.scrollTop = this.debugLog.scrollHeight;
+				}
+
+				// 渲染指令处理
+				render(instructions) {
+					this.log(`收到渲染指令: ${JSON.stringify(instructions)}`);
+
+					instructions.forEach(instruction => {
+						const { type, payload } = instruction;
+
+						switch (type) {
+							case 'CREATE':
+								this.createElement(payload);
+								break;
+							case 'UPDATE':
+								this.updateElement(payload);
+								break;
+							case 'DELETE':
+								this.deleteElement(payload);
+								break;
+						}
+					});
+				}
+
+				createElement(payload) {
+					const { id, tag, props, children } = payload;
+					let element;
+
+					switch (tag) {
+						case 'View':
+							element = document.createElement('div');
+							element.className = 'view-container';
+							break;
+						case 'Text':
+							element = document.createElement('div');
+							element.className = 'view-text';
+							element.textContent = props.text || '';
+							break;
+						case 'Button':
+							element = document.createElement('button');
+							element.className = 'view-button';
+							element.textContent = props.title || 'Button';
+							element.onclick = () => {
+								this.log(`按钮点击: ${props.onPress}`);
+								// 通过桥发送事件到 JS 层
+								bridge.sendToJS({
+									type: 'EVENT',
+									payload: {
+										eventName: props.onPress,
+										params: {}
+									}
+								});
+							};
+							break;
+						default:
+							element = document.createElement('div');
+					}
+
+					element.dataset.id = id;
+					this.elementMap.set(id, element);
+
+					// 处理父子关系
+					if (payload.parentId) {
+						const parent = this.elementMap.get(payload.parentId);
+						if (parent) {
+							parent.appendChild(element);
+						}
+					} else {
+						this.container.appendChild(element);
+					}
+
+					this.log(`创建元素: ${tag} (id: ${id})`);
+				}
+
+				updateElement(payload) {
+					const { id, props } = payload;
+					const element = this.elementMap.get(id);
+
+					if (element) {
+						if (props.text !== undefined) {
+							element.textContent = props.text;
+						}
+						if (props.title !== undefined) {
+							element.textContent = props.title;
+						}
+						this.log(`更新元素: id=${id}`);
+					}
+				}
+
+				deleteElement(payload) {
+					const { id } = payload;
+					const element = this.elementMap.get(id);
+
+					if (element) {
+						element.remove();
+						this.elementMap.delete(id);
+						this.log(`删除元素: id=${id}`);
+					}
+				}
+			}
+
+			// 初始化 Native 渲染器
+			const renderer = new NativeRenderer();
+
+			// 监听来自 JS 层的消息
+			bridge.onMessageFromJS(message => {
+				if (message.type === 'RENDER') {
+					renderer.render(message.payload);
+				}
+			});
+
+			// 通知 JS 层 Native 已准备就绪
+			setTimeout(() => {
+				bridge.sendToJS({
+					type: 'NATIVE_READY',
+					payload: {}
+				});
+				renderer.log('通知 JS 层: Native 已准备就绪');
+			}, 100);
+		</script>
+	</body>
+</html>
